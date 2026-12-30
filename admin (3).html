@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>JusteShop Admin</title>
+<link rel="manifest" href="admin.json"><link rel="apple-touch-icon" href="admin-192.png"><meta name="theme-color" content="#7a1020">
+<style>body{margin:0;padding:16px;background:#0b0b0c;color:#fff;font:16px system-ui,sans-serif}input,button,.btn{box-sizing:border-box;min-height:48px;border-radius:12px;font:inherit;padding:10px 16px;margin:4px 0}input{width:100%;background:#17171a;color:#fff;border:1px solid #555}button,.btn{background:#f5b631;color:#111;border:0;font-weight:700;display:inline-block;text-decoration:none}.card{background:#17171a;border:1px solid #333;border-radius:14px;padding:14px;margin:10px 0}</style></head>
+<body><h1>🔒 JusteShop Admin</h1><p id="msg" role="status"></p><main id="app">Chargement…</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db = window.supabase.createClient("https://taqqmpwtzywbylazmnhu.supabase.co", "sb_publishable_ilixcLsPmY3H139nfj1ivQ_EFLVEyc9");
+const $ = id => document.getElementById(id);
+const say = t => { $("msg").textContent = t; };
+const clean = s => String(s).replace(/[<>"&]/g, "");
+const fmt = n => Number(n).toLocaleString("fr-FR") + " FCFA";
+let code = "";
+const b64 = u => btoa(String.fromCharCode(...new Uint8Array(u)));
+async function fingerprint(userId) {
+  if (!window.PublicKeyCredential) throw new Error("empreinte non disponible sur ce navigateur");
+  const key = "empreinte-" + userId, challenge = crypto.getRandomValues(new Uint8Array(32));
+  const id = localStorage.getItem(key);
+  if (id) {
+    await navigator.credentials.get({ publicKey: { challenge, userVerification: "required", allowCredentials: [{ type: "public-key", id: Uint8Array.from(atob(id), c => c.charCodeAt(0)) }] } });
+  } else {
+    const cred = await navigator.credentials.create({ publicKey: { challenge, rp: { name: "JusteShop" },
+      user: { id: new TextEncoder().encode(userId), name: "admin", displayName: "Administrateur JusteShop" },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" } } });
+    localStorage.setItem(key, b64(cred.rawId));
+  }
+}
+
+async function render() {
+  const { data: { session } } = await db.auth.getSession();
+  const app = $("app");
+  if (!session) {
+    app.innerHTML = '<input id="mail" type="email" placeholder="Mon e-mail"><input id="pw" type="password" placeholder="Mon mot de passe"><button id="in">➡️ Entrer</button>';
+    $("pw").onkeydown = e => { if (e.key === "Enter") $("in").click(); };
+    $("in").onclick = async () => { const r = await db.auth.signInWithPassword({ email: $("mail").value.trim(), password: $("pw").value }); if (r.error) return say("Connexion refusée."); say(""); render(); };
+    return;
+  }
+  if (!code) {
+    app.innerHTML = '<input id="acode" type="password" autocomplete="off" placeholder="Mon code secret"><button id="open">➡️ Entrer</button><p><button id="out">Me déconnecter</button></p>';
+    $("out").onclick = async () => { await db.auth.signOut(); render(); };
+    $("acode").onkeydown = e => { if (e.key === "Enter") $("open").click(); };
+    $("open").onclick = async () => {
+      const typed = $("acode").value;
+      if (!typed) return;
+      try { await fingerprint(session.user.id); } catch (e) { return say("Empreinte refusée ou indisponible."); }
+      const r = await db.rpc("admin_report", { p_code: typed });
+      if (r.error || !r.data) return say(r.error ? "Erreur : " + r.error.message : "Accès refusé. Après 5 essais, attendez 15 minutes.");
+      code = typed; say(""); render();
+    };
+    return;
+  }
+  const { data, error } = await db.rpc("admin_report", { p_code: code });
+  if (error || !data) { code = ""; return render(); }
+  app.innerHTML = `<div class="card">${data.filter(r => r.real).length} boutiques · ${data.reduce((s, r) => s + r.orders, 0)} commandes<br>Frais à recevoir : <b>${fmt(data.reduce((s, r) => s + r.due, 0))}</b></div>` +
+    data.map(r => `<div class="card"><b>${clean(r.name)}</b><br>${r.orders} commandes, ${r.sold} vendues · Dû : ${fmt(r.due)}<br>
+      ${r.whatsapp ? `<a class="btn" target="_blank" rel="noopener" href="https://wa.me/${clean(r.whatsapp)}">WhatsApp</a>` : ""}
+      ${r.due > 0 ? `<button data-paid="${clean(r.id)}">Frais reçus</button>` : ""}
+      <button data-see="${clean(r.id)}">Voir les commandes</button>
+      ${r.real ? `<button data-stop="${clean(r.id)}" data-on="${r.suspended ? "" : "1"}">${r.suspended ? "Réactiver" : "Suspendre"}</button>` : ""}
+      ${r.suspended ? "<p>⛔ Boutique suspendue</p>" : ""}
+      ${r.real ? `<button data-kill="${clean(r.id)}">Supprimer</button>` : ""}</div>`).join("");
+  const run = async (name, args) => { const r = await db.rpc(name, { ...args, p_code: code }); say(r.error ? "Erreur : " + r.error.message : "Fait."); render(); };
+  app.querySelectorAll("[data-see]").forEach(b => b.onclick = async () => {
+    const r = await db.rpc("admin_orders", { p_shop: b.dataset.see, p_code: code });
+    if (r.error || !r.data) return say(r.error ? "Erreur : " + r.error.message : "Accès refusé.");
+    const card = b.closest(".card");
+    card.querySelectorAll(".order").forEach(x => x.remove());
+    const list = r.data.length ? r.data : [null];
+    card.append(...list.map(o => {
+      const p = document.createElement("p");
+      p.className = "order";
+      p.style.cssText = "white-space:pre-line;border-top:1px solid #333;padding-top:8px;overflow-wrap:anywhere";
+      p.textContent = o ? "N° " + o.id + " · " + new Date(o.created_at).toLocaleString("fr-FR") + " · " + o.status + "\nFrais : " + fmt(o.fee) + (o.fee_paid ? " (reçus)" : "") + "\n" + o.details : "Aucune commande.";
+      return p;
+    }));
+  });
+  app.querySelectorAll("[data-stop]").forEach(b => b.onclick = () => confirm(b.dataset.on ? "Suspendre cette boutique ?" : "Réactiver cette boutique ?") && run("admin_suspend", { p_shop: b.dataset.stop, p_on: !!b.dataset.on }));
+  app.querySelectorAll("[data-paid]").forEach(b => b.onclick = () => confirm("Avez-vous bien reçu ces frais ?") && run("admin_paid", { p_shop: b.dataset.paid }));
+  app.querySelectorAll("[data-kill]").forEach(b => b.onclick = () => confirm("Supprimer définitivement cette boutique ?") && run("admin_delete_shop", { p_shop: b.dataset.kill }));
+}
+// Se verrouille quand on quitte l'application
+document.addEventListener("visibilitychange", () => { if (document.hidden && code) { code = ""; render(); } });
+render();
+</script></body></html>
